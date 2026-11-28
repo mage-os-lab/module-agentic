@@ -6,6 +6,7 @@ namespace MageOS\Agentic\Test\Unit\Model\Ucp;
 
 use Magento\Framework\Exception\LocalizedException;
 use MageOS\Agentic\Model\Ucp\CapabilityPool;
+use MageOS\Agentic\Model\Ucp\JwkCoordinates;
 use MageOS\Agentic\Model\Ucp\ProfileBuilder;
 use MageOS\Agentic\Model\Ucp\ServicePool;
 use MageOS\Agentic\Model\Ucp\UcpConfig;
@@ -19,7 +20,8 @@ use Psr\Log\LoggerInterface;
  */
 class ProfileBuilderTest extends TestCase
 {
-    private const EC_KEY = '{"kty":"EC","crv":"P-256","use":"sig","kid":"ucp-key-2026-09","x":"AAA","y":"BBB"}';
+    private const EC_KEY = '{"kty":"EC","crv":"P-256","use":"sig","kid":"ucp-key-2026-09",'
+        . '"x":"AKYQqVoZoB0v71do5vNbk17wQwSRmyCl3RlcgSPpO3Y","y":"R792B-I8giM020Da0TWWKWOWfnVygny8563Bq6CJL0A"}';
 
     /**
      * @return void
@@ -66,6 +68,22 @@ class ProfileBuilderTest extends TestCase
         $profile = json_decode($this->json($this->builder(self::EC_KEY)), true);
 
         $this->assertSame(['ucp', 'keys'], array_keys($profile));
+        $this->assertSame([json_decode(self::EC_KEY, true)], $profile['keys']);
+    }
+
+    /**
+     * A key generated before ucp:keygen padded coordinates is published with the leading zero byte
+     * restored, so it no longer needs regenerating.
+     *
+     * @return void
+     */
+    public function testAStoredKeyWithAShortCoordinateIsPublishedPadded(): void
+    {
+        $stored = json_decode(self::EC_KEY, true);
+        $stored['x'] = 'phCpWhmgHS_vV2jm81uTXvBDBJGbIKXdGVyBI-k7dg';
+
+        $profile = $this->builder((string) json_encode($stored))->build();
+
         $this->assertSame([json_decode(self::EC_KEY, true)], $profile['keys']);
     }
 
@@ -191,7 +209,8 @@ class ProfileBuilderTest extends TestCase
             $config,
             $capabilityPool,
             $servicePool,
-            $logger ?? $this->createStub(LoggerInterface::class)
+            $logger ?? $this->createStub(LoggerInterface::class),
+            new JwkCoordinates()
         );
     }
 

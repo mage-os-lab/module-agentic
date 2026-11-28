@@ -11,6 +11,7 @@ use Magento\Store\Api\Data\WebsiteInterface;
 use Magento\Store\Api\WebsiteRepositoryInterface;
 use Magento\Store\Model\ScopeInterface;
 use MageOS\Agentic\Console\Command\UcpKeygenCommand;
+use MageOS\Agentic\Model\Ucp\JwkCoordinates;
 use MageOS\Agentic\Model\Ucp\UcpConfig;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\Stub;
@@ -20,6 +21,18 @@ use Symfony\Component\Console\Tester\CommandTester;
 
 class UcpKeygenCommandTest extends TestCase
 {
+    /**
+     * A test-only P-256 key whose x coordinate starts with a zero byte, so OpenSSL returns 31 bytes.
+     * Never use it for anything but this test.
+     */
+    public const LEADING_ZERO_X_KEY = <<<'PEM'
+        -----BEGIN PRIVATE KEY-----
+        MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg6BiLgwepk/1okGjg
+        69ZZUm9iEUkryXLMgwv+KM1DZHqhRANCAAQAphCpWhmgHS/vV2jm81uTXvBDBJGb
+        IKXdGVyBI+k7dke/dgfiPIIjNNtA2tE1liljln51coJ8vOetwaugiS9A
+        -----END PRIVATE KEY-----
+        PEM;
+
     private EncryptorInterface&Stub $encryptor;
     private WriterInterface&Stub $writer;
     private WebsiteRepositoryInterface $websites;
@@ -58,7 +71,7 @@ class UcpKeygenCommandTest extends TestCase
      */
     private function runKeygen(array $input): CommandTester
     {
-        $command = new UcpKeygenCommand($this->encryptor, $this->writer, $this->websites);
+        $command = new UcpKeygenCommand($this->encryptor, $this->writer, $this->websites, new JwkCoordinates());
         $tester = new CommandTester($command);
         $tester->execute($input);
 
@@ -175,5 +188,34 @@ class UcpKeygenCommandTest extends TestCase
         $this->assertSame(Command::SUCCESS, $tester->getStatusCode());
         $this->assertSame('default', $this->saved[UcpConfig::XML_UCP_SIGNING_PRIVATE]['scope']);
         $this->assertSame(0, $this->saved[UcpConfig::XML_UCP_SIGNING_PRIVATE]['scopeId']);
+    }
+
+    /**
+     * RFC 7518 §6.2.1.2: a P-256 coordinate is exactly 32 octets, so the leading zero byte OpenSSL
+     * drops is restored. Strict consumers such as WebCrypto reject a 31-octet coordinate.
+     *
+     * @return void
+     */
+    public function testACoordinateWithALeadingZeroByteIsPaddedToThirtyTwoBytes(): void
+    {
+        $command = new class (
+            $this->encryptor,
+            $this->writer,
+            $this->websites,
+            new JwkCoordinates()
+        ) extends UcpKeygenCommand {
+            /**
+             * @inheritDoc
+             */
+            protected function createKeyPair(): \OpenSSLAsymmetricKey|false
+            {
+                return openssl_pkey_get_private(UcpKeygenCommandTest::LEADING_ZERO_X_KEY);
+            }
+        };
+        (new CommandTester($command))->execute(['--website' => '1']);
+
+        $jwk = json_decode($this->saved[UcpConfig::XML_UCP_SIGNING_JWK]['value'], true);
+        $this->assertSame('AKYQqVoZoB0v71do5vNbk17wQwSRmyCl3RlcgSPpO3Y', $jwk['x']);
+        $this->assertSame('R792B-I8giM020Da0TWWKWOWfnVygny8563Bq6CJL0A', $jwk['y']);
     }
 }

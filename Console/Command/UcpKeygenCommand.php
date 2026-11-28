@@ -9,6 +9,7 @@ use Magento\Framework\Encryption\EncryptorInterface;
 use Magento\Framework\Exception\NoSuchEntityException;
 use Magento\Store\Api\WebsiteRepositoryInterface;
 use Magento\Store\Model\ScopeInterface;
+use MageOS\Agentic\Model\Ucp\JwkCoordinates;
 use MageOS\Agentic\Model\Ucp\UcpConfig;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -29,12 +30,14 @@ class UcpKeygenCommand extends Command
      * @param EncryptorInterface $encryptor
      * @param WriterInterface $configWriter
      * @param WebsiteRepositoryInterface $websiteRepository
+     * @param JwkCoordinates $coordinates
      * @param string|null $name
      */
     public function __construct(
         private readonly EncryptorInterface $encryptor,
         private readonly WriterInterface $configWriter,
         private readonly WebsiteRepositoryInterface $websiteRepository,
+        private readonly JwkCoordinates $coordinates,
         ?string $name = null
     ) {
         parent::__construct($name);
@@ -68,10 +71,7 @@ class UcpKeygenCommand extends Command
             return Command::INVALID;
         }
 
-        $resource = openssl_pkey_new([
-            'private_key_type' => OPENSSL_KEYTYPE_EC,
-            'curve_name'       => 'prime256v1',
-        ]);
+        $resource = $this->createKeyPair();
 
         if ($resource === false) {
             $output->writeln('<error>Failed to generate EC keypair (OpenSSL EC support unavailable).</error>');
@@ -95,8 +95,8 @@ class UcpKeygenCommand extends Command
             'crv' => 'P-256',
             'use' => 'sig',
             'kid' => 'ucp-key-' . date('Y-m'),
-            'x'   => $this->base64Url($details['ec']['x']),
-            'y'   => $this->base64Url($details['ec']['y']),
+            'x'   => $this->coordinates->encode($details['ec']['x'], 'P-256'),
+            'y'   => $this->coordinates->encode($details['ec']['y'], 'P-256'),
         ];
 
         $scope = $websiteId > 0 ? ScopeInterface::SCOPE_WEBSITES : 'default';
@@ -165,13 +165,15 @@ class UcpKeygenCommand extends Command
     }
 
     /**
-     * Base64url-encode binary data (no padding), per JWK encoding rules.
+     * Generate a new EC P-256 keypair.
      *
-     * @param string $binary
-     * @return string
+     * @return \OpenSSLAsymmetricKey|false
      */
-    private function base64Url(string $binary): string
+    protected function createKeyPair(): \OpenSSLAsymmetricKey|false
     {
-        return rtrim(strtr(base64_encode($binary), '+/', '-_'), '=');
+        return openssl_pkey_new([
+            'private_key_type' => OPENSSL_KEYTYPE_EC,
+            'curve_name'       => 'prime256v1',
+        ]);
     }
 }
