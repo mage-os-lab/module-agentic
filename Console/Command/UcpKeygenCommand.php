@@ -6,6 +6,8 @@ namespace MageOS\Agentic\Console\Command;
 
 use Magento\Framework\App\Config\Storage\WriterInterface;
 use Magento\Framework\Encryption\EncryptorInterface;
+use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Store\Api\WebsiteRepositoryInterface;
 use Magento\Store\Model\ScopeInterface;
 use MageOS\Agentic\Model\Ucp\UcpConfig;
 use Symfony\Component\Console\Command\Command;
@@ -26,11 +28,13 @@ class UcpKeygenCommand extends Command
     /**
      * @param EncryptorInterface $encryptor
      * @param WriterInterface $configWriter
+     * @param WebsiteRepositoryInterface $websiteRepository
      * @param string|null $name
      */
     public function __construct(
         private readonly EncryptorInterface $encryptor,
         private readonly WriterInterface $configWriter,
+        private readonly WebsiteRepositoryInterface $websiteRepository,
         ?string $name = null
     ) {
         parent::__construct($name);
@@ -47,7 +51,7 @@ class UcpKeygenCommand extends Command
                 self::OPTION_WEBSITE,
                 null,
                 InputOption::VALUE_REQUIRED,
-                'Website id to store the keypair against',
+                'Website ID to store the keypair against; 0 stores it at the default scope',
                 '0'
             );
 
@@ -59,7 +63,10 @@ class UcpKeygenCommand extends Command
      */
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $websiteId = (int) $input->getOption(self::OPTION_WEBSITE);
+        $websiteId = $this->resolveWebsiteId((string) $input->getOption(self::OPTION_WEBSITE), $output);
+        if ($websiteId === null) {
+            return Command::INVALID;
+        }
 
         $resource = openssl_pkey_new([
             'private_key_type' => OPENSSL_KEYTYPE_EC,
@@ -115,6 +122,46 @@ class UcpKeygenCommand extends Command
         $output->writeln('<comment>Run "bin/magento cache:flush config" for the change to take effect.</comment>');
 
         return Command::SUCCESS;
+    }
+
+    /**
+     * Validate the --website option before anything is generated or written.
+     *
+     * Only a non-negative integer is accepted: a cast would turn "abc" into the default scope and
+     * "1junk" into website 1. A website ID must exist, because config rows for a missing website
+     * make every storefront request fail once the config cache is rebuilt.
+     *
+     * @param string $value
+     * @param OutputInterface $output
+     * @return int|null The website ID (0 = default scope), or null when the value is rejected
+     */
+    private function resolveWebsiteId(string $value, OutputInterface $output): ?int
+    {
+        if (preg_match('/\A\d+\z/', $value) !== 1) {
+            $output->writeln(\sprintf(
+                '<error>--website must be a website ID, or 0 for the default scope; got "%s". '
+                . 'Nothing was written.</error>',
+                $value
+            ));
+            return null;
+        }
+
+        $websiteId = (int) $value;
+        if ($websiteId === 0) {
+            return 0;
+        }
+
+        try {
+            $this->websiteRepository->getById($websiteId);
+        } catch (NoSuchEntityException) {
+            $output->writeln(\sprintf(
+                '<error>Website %d does not exist. Nothing was written.</error>',
+                $websiteId
+            ));
+            return null;
+        }
+
+        return $websiteId;
     }
 
     /**

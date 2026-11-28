@@ -6,17 +6,23 @@ namespace MageOS\Agentic\Test\Unit\Console\Command;
 
 use Magento\Framework\App\Config\Storage\WriterInterface;
 use Magento\Framework\Encryption\EncryptorInterface;
+use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Store\Api\Data\WebsiteInterface;
+use Magento\Store\Api\WebsiteRepositoryInterface;
 use Magento\Store\Model\ScopeInterface;
 use MageOS\Agentic\Console\Command\UcpKeygenCommand;
 use MageOS\Agentic\Model\Ucp\UcpConfig;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\Stub;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 
 class UcpKeygenCommandTest extends TestCase
 {
     private EncryptorInterface&Stub $encryptor;
     private WriterInterface&Stub $writer;
+    private WebsiteRepositoryInterface $websites;
     /** @var array<string, array{value:string, scope:string, scopeId:int}> */
     private array $saved = [];
 
@@ -35,6 +41,16 @@ class UcpKeygenCommandTest extends TestCase
                 $this->saved[$path] = ['value' => (string) $value, 'scope' => $scope, 'scopeId' => (int) $scopeId];
             }
         );
+
+        // Websites 1 and 2 exist; any other ID is missing.
+        $website = $this->createStub(WebsiteInterface::class);
+        $websites = $this->createStub(WebsiteRepositoryInterface::class);
+        $websites->method('getById')->willReturnCallback(
+            static fn (int $id): WebsiteInterface => \in_array($id, [1, 2], true)
+                ? $website
+                : throw new NoSuchEntityException()
+        );
+        $this->websites = $websites;
     }
 
     /**
@@ -42,7 +58,7 @@ class UcpKeygenCommandTest extends TestCase
      */
     private function runKeygen(array $input): CommandTester
     {
-        $command = new UcpKeygenCommand($this->encryptor, $this->writer);
+        $command = new UcpKeygenCommand($this->encryptor, $this->writer, $this->websites);
         $tester = new CommandTester($command);
         $tester->execute($input);
 
@@ -81,5 +97,83 @@ class UcpKeygenCommandTest extends TestCase
         $this->runKeygen(['--website' => '0']);
 
         $this->assertSame('default', $this->saved[UcpConfig::XML_UCP_SIGNING_JWK]['scope']);
+    }
+
+    /**
+     * Values a cast to int would have silently turned into the default scope or another website.
+     *
+     * @return array<string, array{0: string}>
+     */
+    public static function malformedWebsiteIds(): array
+    {
+        return [
+            'letters'          => ['abc'],
+            'trailing junk'    => ['1junk'],
+            'empty'            => [''],
+            'negative'         => ['-1'],
+            'decimal'          => ['1.5'],
+            'leading space'    => [' 1'],
+        ];
+    }
+
+    /**
+     * @dataProvider malformedWebsiteIds
+     * @param string $value
+     * @return void
+     */
+    #[DataProvider('malformedWebsiteIds')]
+    public function testAMalformedWebsiteIdIsRejectedBeforeAnythingIsWritten(string $value): void
+    {
+        $tester = $this->runKeygen(['--website' => $value]);
+
+        $this->assertSame(Command::INVALID, $tester->getStatusCode());
+        $this->assertSame([], $this->saved);
+        $this->assertStringContainsString('--website must be a website ID', $tester->getDisplay());
+    }
+
+    /**
+     * Config rows for a missing website break every storefront request once the config cache is rebuilt.
+     *
+     * @return void
+     */
+    public function testAWebsiteThatDoesNotExistIsRejectedBeforeAnythingIsWritten(): void
+    {
+        $tester = $this->runKeygen(['--website' => '999']);
+
+        $this->assertSame(Command::INVALID, $tester->getStatusCode());
+        $this->assertSame([], $this->saved);
+        $this->assertStringContainsString('Website 999 does not exist', $tester->getDisplay());
+    }
+
+    /**
+     * @return void
+     */
+    public function testAnExistingWebsiteStoresBothKeysAtItsScope(): void
+    {
+        $tester = $this->runKeygen(['--website' => '1']);
+
+        $this->assertSame(Command::SUCCESS, $tester->getStatusCode());
+        foreach ([UcpConfig::XML_UCP_SIGNING_PRIVATE, UcpConfig::XML_UCP_SIGNING_JWK] as $path) {
+            $this->assertSame(ScopeInterface::SCOPE_WEBSITES, $this->saved[$path]['scope']);
+            $this->assertSame(1, $this->saved[$path]['scopeId']);
+        }
+    }
+
+    /**
+     * Website 0 is the default scope, so it is not looked up as a website.
+     *
+     * @return void
+     */
+    public function testWithoutAWebsiteTheKeysAreStoredAtTheDefaultScope(): void
+    {
+        $websites = $this->createMock(WebsiteRepositoryInterface::class);
+        $websites->expects($this->never())->method('getById');
+        $this->websites = $websites;
+
+        $tester = $this->runKeygen([]);
+
+        $this->assertSame(Command::SUCCESS, $tester->getStatusCode());
+        $this->assertSame('default', $this->saved[UcpConfig::XML_UCP_SIGNING_PRIVATE]['scope']);
+        $this->assertSame(0, $this->saved[UcpConfig::XML_UCP_SIGNING_PRIVATE]['scopeId']);
     }
 }

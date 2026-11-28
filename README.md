@@ -62,6 +62,9 @@ bin/magento ucp:keygen --website=1
 bin/magento cache:flush config
 ```
 
+`--website` takes the ID of an existing website. Leave it out, or pass `0`, to store the keys at the
+default scope. Any other value is rejected before a key is generated or written.
+
 This generates an ECDSA P-256 keypair, stores the private key **encrypted**, and stores/prints the
 public JWK, which the profile publishes in `keys`. The private key is never printed, and a stored
 key carrying private material makes the endpoint answer 500 rather than serve it.
