@@ -6,7 +6,10 @@ namespace MageOS\Agentic\Console\Command;
 
 use Magento\Framework\App\Config\Storage\WriterInterface;
 use Magento\Framework\Encryption\EncryptorInterface;
+use Magento\Framework\Exception\NoSuchEntityException;
+use Magento\Store\Api\WebsiteRepositoryInterface;
 use Magento\Store\Model\ScopeInterface;
+use MageOS\Agentic\Model\Ucp\JwkCoordinates;
 use MageOS\Agentic\Model\Ucp\UcpConfig;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -26,11 +29,15 @@ class UcpKeygenCommand extends Command
     /**
      * @param EncryptorInterface $encryptor
      * @param WriterInterface $configWriter
+     * @param WebsiteRepositoryInterface $websiteRepository
+     * @param JwkCoordinates $coordinates
      * @param string|null $name
      */
     public function __construct(
         private readonly EncryptorInterface $encryptor,
         private readonly WriterInterface $configWriter,
+        private readonly WebsiteRepositoryInterface $websiteRepository,
+        private readonly JwkCoordinates $coordinates,
         ?string $name = null
     ) {
         parent::__construct($name);
@@ -47,7 +54,7 @@ class UcpKeygenCommand extends Command
                 self::OPTION_WEBSITE,
                 null,
                 InputOption::VALUE_REQUIRED,
-                'Website id to store the keypair against',
+                'Website ID to store the keypair against; 0 stores it at the default scope',
                 '0'
             );
 
@@ -59,12 +66,12 @@ class UcpKeygenCommand extends Command
      */
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $websiteId = (int) $input->getOption(self::OPTION_WEBSITE);
+        $websiteId = $this->resolveWebsiteId((string) $input->getOption(self::OPTION_WEBSITE), $output);
+        if ($websiteId === null) {
+            return Command::INVALID;
+        }
 
-        $resource = openssl_pkey_new([
-            'private_key_type' => OPENSSL_KEYTYPE_EC,
-            'curve_name'       => 'prime256v1',
-        ]);
+        $resource = $this->createKeyPair();
 
         if ($resource === false) {
             $output->writeln('<error>Failed to generate EC keypair (OpenSSL EC support unavailable).</error>');
@@ -88,8 +95,8 @@ class UcpKeygenCommand extends Command
             'crv' => 'P-256',
             'use' => 'sig',
             'kid' => 'ucp-key-' . date('Y-m'),
-            'x'   => $this->base64Url($details['ec']['x']),
-            'y'   => $this->base64Url($details['ec']['y']),
+            'x'   => $this->coordinates->encode($details['ec']['x'], 'P-256'),
+            'y'   => $this->coordinates->encode($details['ec']['y'], 'P-256'),
         ];
 
         $scope = $websiteId > 0 ? ScopeInterface::SCOPE_WEBSITES : 'default';
@@ -118,13 +125,55 @@ class UcpKeygenCommand extends Command
     }
 
     /**
-     * Base64url-encode binary data (no padding), per JWK encoding rules.
+     * Validate the --website option before anything is generated or written.
      *
-     * @param string $binary
-     * @return string
+     * Only a non-negative integer is accepted: a cast would turn "abc" into the default scope and
+     * "1junk" into website 1. A website ID must exist, because config rows for a missing website
+     * make every storefront request fail once the config cache is rebuilt.
+     *
+     * @param string $value
+     * @param OutputInterface $output
+     * @return int|null The website ID (0 = default scope), or null when the value is rejected
      */
-    private function base64Url(string $binary): string
+    private function resolveWebsiteId(string $value, OutputInterface $output): ?int
     {
-        return rtrim(strtr(base64_encode($binary), '+/', '-_'), '=');
+        if (preg_match('/\A\d+\z/', $value) !== 1) {
+            $output->writeln(\sprintf(
+                '<error>--website must be a website ID, or 0 for the default scope; got "%s". '
+                . 'Nothing was written.</error>',
+                $value
+            ));
+            return null;
+        }
+
+        $websiteId = (int) $value;
+        if ($websiteId === 0) {
+            return 0;
+        }
+
+        try {
+            $this->websiteRepository->getById($websiteId);
+        } catch (NoSuchEntityException) {
+            $output->writeln(\sprintf(
+                '<error>Website %d does not exist. Nothing was written.</error>',
+                $websiteId
+            ));
+            return null;
+        }
+
+        return $websiteId;
+    }
+
+    /**
+     * Generate a new EC P-256 keypair.
+     *
+     * @return \OpenSSLAsymmetricKey|false
+     */
+    protected function createKeyPair(): \OpenSSLAsymmetricKey|false
+    {
+        return openssl_pkey_new([
+            'private_key_type' => OPENSSL_KEYTYPE_EC,
+            'curve_name'       => 'prime256v1',
+        ]);
     }
 }

@@ -45,12 +45,14 @@ class ProfileBuilder
      * @param CapabilityPool $capabilityPool
      * @param ServicePool $servicePool
      * @param LoggerInterface $logger
+     * @param JwkCoordinates $coordinates
      */
     public function __construct(
         private readonly UcpConfig $config,
         private readonly CapabilityPool $capabilityPool,
         private readonly ServicePool $servicePool,
-        private readonly LoggerInterface $logger
+        private readonly LoggerInterface $logger,
+        private readonly JwkCoordinates $coordinates
     ) {
     }
 
@@ -126,7 +128,8 @@ class ProfileBuilder
             return null;
         }
 
-        return $jwk;
+        // Keys generated before coordinates were padded can have a short x or y.
+        return $this->coordinates->normalize($jwk);
     }
 
     /**
