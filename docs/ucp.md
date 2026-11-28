@@ -85,7 +85,44 @@ UCP places requirements on how the profile is served:
   trailing slash. Agents are required not to follow one.
 - **Cacheable.** The response carries `Cache-Control: public, max-age=300`. UCP requires `public`
   and a `max-age` of at least 60, and forbids `private`, `no-store` and `no-cache`. No session is
-  started for the request, so no session cookie or `Pragma: no-cache` is added.
+  started for the request, so no session cookie or `Pragma: no-cache` is added. Behind Varnish,
+  the VCL needs the exception below.
+
+### Behind Varnish
+
+Magento's generated VCL rewrites, in `vcl_deliver`, the `Cache-Control` of every response outside
+`/media` and `/static`, on cache hits and misses alike. Clients then receive
+`no-store, no-cache, must-revalidate, max-age=0` instead of the profile's headers. Exempt the
+profile in `vcl_deliver`. This is the stock block of `varnish6.vcl` and `varnish7.vcl` with the
+change:
+
+```vcl
+    # Not letting browser to cache non-static files.
+    if (resp.http.Cache-Control !~ "private" && req.url !~ "^/(pub/)?(media|static)/"
+        && req.url !~ "^/\.well-known/ucp$") {
+        set resp.http.Pragma = "no-cache";
+        set resp.http.Expires = "-1";
+        set resp.http.Cache-Control = "no-store, no-cache, must-revalidate, max-age=0";
+    }
+
+    # MageOS_Agentic: the UCP profile must reach clients with its public Cache-Control.
+    if (req.url ~ "^/\.well-known/ucp$") {
+        unset resp.http.Pragma;
+        unset resp.http.Expires;
+    }
+```
+
+Varnish still caches the profile for its `max-age`. Apply the change again whenever you regenerate
+the VCL, from the admin or with `bin/magento varnish:vcl:generate`. Check the headers Varnish
+delivers, not only Magento's: request the profile twice, and the second response, a cache hit,
+must still carry `Cache-Control: public, max-age=300`.
+
+```bash
+curl -sI https://shop.example.com/.well-known/ucp | grep -i -E '^(cache-control|pragma|expires|x-magento-cache-debug)'
+```
+
+Tested with Varnish 7.7 and Mage-OS's `varnish7.vcl`, on a miss and a hit. Other pages keep the
+stock `no-store` headers.
 
 ---
 

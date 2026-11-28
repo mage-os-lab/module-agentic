@@ -66,6 +66,11 @@ This generates an ECDSA P-256 keypair, stores the private key **encrypted**, and
 public JWK, which the profile publishes in `keys`. The private key is never printed, and a stored
 key carrying private material makes the endpoint answer 500 rather than serve it.
 
+### Behind Varnish
+
+Magento's stock VCL replaces the profile's `Cache-Control` with `no-store`, which UCP forbids. Add
+the VCL exception from [docs/ucp.md](docs/ucp.md#behind-varnish).
+
 ---
 
 ## Extending the module
