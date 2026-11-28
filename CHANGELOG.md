@@ -12,6 +12,8 @@ before 2026-10-02. Its history up to then is kept in that repository.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-11-29
+
 ### Added
 
 - **Split from mage-os/module-seo.** The `/.well-known/` endpoint registry and router, the UCP
@@ -33,6 +35,9 @@ before 2026-10-02. Its history up to then is kept in that repository.
   capability entry is checked against the UCP 2026-08-25 business schema (`Model\Ucp\EntryValidator`),
   including the namespace binding of its `schema` URL. An entry that fails is logged with its
   provider and the reasons, and left out. See `docs/ucp.md`.
+- **Behind Varnish:** Magento's generated VCL replaces the `Cache-Control` of every response outside
+  `/media` and `/static` with `no-store`, which the UCP hosting rules forbid for the profile.
+  `docs/ucp.md` shows the `vcl_deliver` exception that keeps it public.
 
 ### Changed
 
@@ -121,3 +126,14 @@ before 2026-10-02. Its history up to then is kept in that repository.
   caching policy the controller just set. None of these endpoints read session state.
   `/.well-known/` also gained a canonical-path redirect, so query-string and internal-URL variants
   collapse onto one cacheable URL.
+- `ucp:keygen --website` cast its value to an integer: `abc` meant the default scope, `1junk`
+  meant website 1, and the ID of a missing website wrote config rows that broke storefront
+  requests after a config cache flush. It now takes only the ID of an existing website, or `0` for
+  the default scope, and anything else exits with code 2 before a key is generated or written.
+- About one key in 128 that `ucp:keygen` generated had a 31-byte `x` or `y` coordinate, because
+  OpenSSL drops leading zero bytes. RFC 7518 requires the full 32 bytes for P-256, and WebCrypto
+  rejects shorter ones. New keys are left-padded (`Model\Ucp\JwkCoordinates`), and
+  `/.well-known/ucp` pads keys stored before, so they don't need to be generated again.
+
+[Unreleased]: https://github.com/mage-os-lab/module-agentic/compare/1.0.0...HEAD
+[1.0.0]: https://github.com/mage-os-lab/module-agentic/releases/tag/1.0.0
